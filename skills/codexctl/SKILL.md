@@ -24,6 +24,8 @@ PROMPT
 
 Save the returned `threadId`. `start` returns immediately; `--wait SECONDS` waits for a compact result. Use background execution for long waits to keep the supervising conversation responsive.
 
+`start` without `--wait`, `queue`, and `steer` return once the work is handed off, and nothing notifies you when the turn ends. Their output's `next` field is the command that waits for it. If a thread you own is still running when you end your turn, a `wait` on it must be running, unless the user asked you not to follow up.
+
 ## Supervise and collect results
 
 | Intent | Command | Behavior |
@@ -34,7 +36,7 @@ Save the returned `threadId`. `start` returns immediately; `--wait SECONDS` wait
 | See live progress | `codexctl watch THREAD_ID --seconds 30` | Collects events into one response, not a continuous stream. |
 | Read latest reply | `codexctl result THREAD_ID` | Does not prove the turn ended. |
 | Guide active work | `codexctl steer THREAD_ID "Focus on the failing check"` | Requires an active turn. |
-| Start a follow-up | `codexctl queue THREAD_ID "Run the remaining checks" --wait 60` | Waits for the previous turn, then starts the next; does not wait for the new turn to finish. |
+| Start a follow-up | `codexctl queue THREAD_ID "Run the remaining checks"` | Waits for the previous turn (up to `--max-wait-previous`), then starts the next and returns; does not wait for the new turn. |
 
 Use `wait` for completion; do not poll with `watch`. Reserve `watch` for mid-course attention or requested live progress.
 

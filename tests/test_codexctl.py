@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from contextlib import redirect_stdout
@@ -452,6 +453,84 @@ class WaitTest(unittest.TestCase):
         d.close()
         self.assertFalse(out["finished"])
         self.assertEqual(out["turnId"], "u1")
+
+
+class HandoffTest(unittest.TestCase):
+    """Hand-off output says nothing will report the turn's end; waiting survives a missed event."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["XDG_STATE_HOME"] = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def daemon(self, turns, steer_error=False):
+        """`turns` is the list thread/turns/list returns; nothing ever sends turn/completed."""
+        def handler(msg):
+            m = msg["method"]
+            if m == "thread/start":
+                yield reply(msg, {"thread": {"id": "t1"}, "model": "m"})
+            elif m == "thread/read":
+                yield reply(msg, {"thread": {"status": {"type": "idle"}}})
+            elif m == "turn/start":
+                yield reply(msg, {"turn": {"id": "u1"}})
+            elif m == "turn/steer":
+                if steer_error:
+                    turns[-1]["status"] = "completed"
+                    yield server_frame(0x1, json.dumps({"id": msg["id"], "error": {"message": "mismatch"}}).encode())
+                else:
+                    yield reply(msg, {"turnId": turns[-1]["id"]})
+            elif m == "thread/turns/list":
+                yield reply(msg, {"data": list(reversed(turns))})
+            else:
+                yield reply(msg, {})
+        return FakeDaemon(handler)
+
+    def run_cli(self, d, *argv):
+        try:
+            return FramingTest().run_cli(d, *argv)
+        finally:
+            d.close()
+
+    def test_handoffs_name_the_wait_command(self):
+        running = [{"id": "u0", "status": "inProgress", "items": []}]
+        for argv, d in ((["start", "go"], self.daemon([])),
+                        (["queue", "t1", "go"], self.daemon([])),
+                        (["steer", "t1", "focus"], self.daemon(running))):
+            with self.subTest(cmd=argv[0]):
+                out = self.run_cli(d, *argv)
+                self.assertEqual(out["next"], "codexctl wait t1")
+                self.assertIn("nothing will notify you", out["note"])
+
+    def test_queue_previous_turn_limit_and_old_alias(self):
+        running = [{"id": "u0", "status": "inProgress", "items": []}]
+        for flag in ("--max-wait-previous", "--wait"):
+            with self.subTest(flag=flag):
+                out = self.run_cli(self.daemon(running), "queue", "t1", "go", flag, "0")
+                self.assertIn("nothing was queued", out["error"])
+
+    def test_wait_on_a_turn_whose_completion_event_was_missed(self):
+        # The turn is listed as running when `wait` looks for the active turn, then as completed.
+        turns = [{"id": "u1", "status": "inProgress", "items": []}]
+        calls = {"n": 0}
+        real = codexctl.latest_turns
+
+        def flip(c, tid, n, items=True):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                turns[0].update(status="completed", items=[{"type": "agentMessage", "text": "done"}])
+            return real(c, tid, n, items)
+        began = time.time()
+        with unittest.mock.patch.object(codexctl, "latest_turns", flip):
+            out = self.run_cli(self.daemon(turns), "wait", "t1", "--seconds", "30")
+        self.assertLess(time.time() - began, 5)
+        self.assertEqual((out["finished"], out["text"]), (True, "done"))
+
+    def test_steer_on_a_turn_that_just_ended_says_nothing_was_sent(self):
+        out = self.run_cli(self.daemon([{"id": "u0", "status": "inProgress", "items": []}], steer_error=True),
+                           "steer", "t1", "focus")
+        self.assertIn("nothing was sent", out["error"])
 
 
 if __name__ == "__main__":

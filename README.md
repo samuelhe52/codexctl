@@ -53,7 +53,7 @@ codexctl watch <threadId> --seconds 120           # live events until the turn e
 codexctl status <threadId>                        # thread state and latest persisted items
 codexctl result <threadId>                        # full latest agent message
 codexctl steer <threadId> "Focus on the loss code"
-codexctl queue <threadId> "Now write the fix"     # waits for the running turn, then starts a new one with the thread's pinned sandbox
+codexctl queue <threadId> "Now write the fix"     # waits for the running turn (--max-wait-previous), then starts a new one with the thread's pinned sandbox; doesn't wait for it
 codexctl stop <threadId> --kill-processes
 codexctl list
 codexctl archive <threadId>
@@ -62,7 +62,7 @@ codexctl review --base main --model gpt-6-sol --effort high   # built-in review;
 
 `review` runs Codex's built-in code reviewer in a new session. The target is uncommitted changes by default, or pass one of `--base BRANCH`, `--commit SHA`, or `--instructions TEXT`. It accepts the same model, effort, tier, cwd, name, sandbox, and `-c` options as `start`. Its permissions default to full access (`danger-full-access`, approvals `never`), and it explicitly requests tier `default` (standard speed), overriding the configured service tier. Pass `--sandbox` or `--tier` to override these defaults, such as `--sandbox read-only` for inspection or `--tier priority` for Fast mode. Unlike `start`, it waits for the review and prints the review text, up to `--wait` seconds (default 3600). The daemon interrupts a review as soon as its client disconnects, so run long reviews in the background instead of killing `codexctl`.
 
-`wait` blocks until the thread's active turn ends, then prints a compact result: turn status, the final agent message, the command count, the number of failed commands with the last five of them (output clipped), and the changed files. If no turn is active, it returns that result for the last turn at once. `start --wait SECONDS` does the same right after starting. Unlike `review`, a turn keeps running if `codexctl` exits or times out, so it's safe to run `wait` again.
+`wait` blocks until the thread's active turn ends, then prints a compact result: turn status, the final agent message, the command count, the number of failed commands with the last five of them (output clipped), and the changed files. If no turn is active, it returns that result for the last turn at once. `start --wait SECONDS` does the same right after starting. `start` without `--wait`, `queue`, and `steer` return once the work is handed off. Nothing notifies the caller when that turn ends, so their output includes `next`, the `codexctl wait` command for it. Unlike `review`, a turn keeps running if `codexctl` exits or times out, so it's safe to run `wait` again.
 
 ### Cheap supervision from Claude Code
 

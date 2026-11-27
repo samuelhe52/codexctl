@@ -27,6 +27,13 @@ class CodexError(Exception):
     pass
 
 
+def handoff(info, thread_id):
+    """Hand-off output that reminds the caller nothing will report the end of the turn."""
+    return {**info, "next": f"codexctl wait {thread_id}",
+            "note": "nothing will notify you when this turn ends; run `next` (in the background if your "
+                    "harness supports it) to wait for it, unless the user asked you not to follow up"}
+
+
 class Client:
     def __init__(self, sock_path=None, timeout=60):
         path = os.path.expanduser(sock_path or os.environ.get("CODEXCTL_SOCK") or DEFAULT_SOCK)
@@ -332,7 +339,7 @@ def cmd_start(a):
     tr = c.call("turn/start", tp)
     info = {**thread_info(r, tid, a.effort), "turnId": tr["turn"]["id"]}
     if a.wait is None:
-        return info
+        return handoff(info, tid)
     return {**info, **wait_turn(c, tid, info["turnId"], a.wait)}
 
 
@@ -445,8 +452,22 @@ def turn_summary(c, thread_id, turn_id, events, chars=500, max_failed=5):
     return out
 
 
+def turn_ended(c, thread_id, turn_id):
+    """True once the stored turn has left inProgress; False while it runs or is not listed yet."""
+    for t in latest_turns(c, thread_id, 5, items=False):
+        if t["id"] == turn_id:
+            return t.get("status") != "inProgress"
+    return False
+
+
 def wait_turn(c, thread_id, turn_id, seconds):
-    events, done = stream(c, thread_id, seconds, 400, turn_id)
+    # A turn can end before this client subscribed; then no completion event arrives, so check the stored
+    # status before listening and again after a timeout.
+    events, done = [], turn_ended(c, thread_id, turn_id)
+    if not done:
+        events, done = stream(c, thread_id, seconds, 400, turn_id)
+    if not done:
+        done = turn_ended(c, thread_id, turn_id)
     if not done:
         return {"threadId": thread_id, "turnId": turn_id, "finished": False,
                 "note": f"turn still running after {seconds}s; it keeps running. "
@@ -486,8 +507,14 @@ def cmd_steer(a):
     active = active_turn_id(c, a.thread)
     if not active:
         raise CodexError("no active turn to steer; use `queue` to start a new turn")
-    c.call("turn/steer", {"threadId": a.thread, "expectedTurnId": active, "input": text_input(message)})
-    return {"steered": True, "turnId": active}
+    try:
+        c.call("turn/steer", {"threadId": a.thread, "expectedTurnId": active, "input": text_input(message)})
+    except CodexError as e:
+        if active_turn_id(c, a.thread) != active:
+            raise CodexError(f"turn {active} ended before the steer arrived and the daemon rejected it; "
+                             "nothing was sent. Use `queue` to start a new turn") from e
+        raise
+    return handoff({"steered": True, "turnId": active}, a.thread)
 
 
 def cmd_queue(a):
@@ -505,12 +532,13 @@ def cmd_queue(a):
     deadline = time.time() + a.wait
     while active_turn_id(c, a.thread):
         if time.time() > deadline:
-            raise CodexError(f"a turn is still active after {a.wait}s; use `steer`, `stop`, or retry")
+            raise CodexError(f"a turn is still active after {a.wait}s; nothing was queued. "
+                             "Use `steer`, `stop`, or retry")
         time.sleep(5)
     pinned = pinned_permissions(a.thread)
     tr = c.call("turn/start", {"threadId": a.thread, "input": text_input(message), **turn_overrides(a), **pinned})
-    return {"queued": True, "turnId": tr["turn"]["id"], "sandbox": sandbox,
-            "approvalPolicy": policy, "approvalsReviewer": reviewer}
+    return handoff({"queued": True, "turnId": tr["turn"]["id"], "sandbox": sandbox,
+                    "approvalPolicy": policy, "approvalsReviewer": reviewer}, a.thread)
 
 
 def cmd_stop(a):
@@ -637,10 +665,14 @@ def build_parser():
     s.add_argument("thread")
     s.add_argument("message", help="message text, or - to read it from stdin")
 
-    s = add("queue", cmd_queue, "wait for the active turn to end, then start a new turn (blocks)")
+    s = add("queue", cmd_queue, "wait for the active turn to end, then start a new turn and return; "
+                                "does not wait for the new turn (use `wait` for that)")
     s.add_argument("thread")
     s.add_argument("message", help="message text, or - to read it from stdin")
-    s.add_argument("--wait", type=int, default=3600, help="max seconds to wait (default 3600)")
+    s.add_argument("--max-wait-previous", dest="wait", type=int, default=3600, metavar="SECONDS",
+                   help="max seconds to wait for the active turn to end before starting the new one "
+                        "(default 3600); the new turn is never waited for")
+    s.add_argument("--wait", dest="wait", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     s.add_argument("--sandbox", choices=SANDBOXES,
                    help="re-pin the thread's sandbox (default: recorded sandbox, else danger-full-access)")
     add_permission_flags(s)
