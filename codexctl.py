@@ -12,6 +12,7 @@ import socket
 import struct
 import sys
 import time
+import tomllib
 
 DEFAULT_SOCK = "~/.codex/app-server-control/app-server-control.sock"
 SANDBOXES = ["read-only", "workspace-write", "danger-full-access"]
@@ -190,6 +191,60 @@ def save_thread(thread_id, **fields):
     os.replace(tmp, path)
 
 
+def roles_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "codexctl", "roles.toml")
+
+
+ROLE_KEYS = ("model", "effort", "tier")
+
+
+def load_roles():
+    path = roles_path()
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
+        raise CodexError(f"no role presets at {path}; copy roles.example.toml from the codexctl repo there, "
+                         "or pass --model, --effort and --tier explicitly") from None
+    except tomllib.TOMLDecodeError as e:
+        raise CodexError(f"cannot parse {path}: {e}") from None
+    roles = data.get("roles")
+    if not isinstance(roles, dict) or not roles:
+        raise CodexError(f"{path} defines no [roles.<name>] tables")
+    for name, r in roles.items():
+        bad = [k for k in ROLE_KEYS if not isinstance(r.get(k), str)]
+        if bad:
+            raise CodexError(f"{path}: role {name!r} needs string values for {', '.join(bad)}")
+    default = data.get("default_role")
+    if default is not None and default not in roles:
+        raise CodexError(f"{path}: default_role {default!r} is not a defined role")
+    return path, default, roles
+
+
+def apply_role(a, fallback=None):
+    """Fill --model/--effort/--tier the caller left out from a role preset; explicit flags win.
+
+    The role is --role, else `fallback` (a role name, or "default" for the file's default_role).
+    With no role to apply, or nothing left to fill, the presets file is not read.
+    """
+    name = a.role or fallback
+    a.role_applied = None
+    if not name or all(getattr(a, k) for k in ROLE_KEYS):
+        return
+    path, default, roles = load_roles()
+    if name == "default" and not a.role:
+        if default is None:
+            raise CodexError(f"{path} sets no default_role; pass --role or --model, --effort and --tier")
+        name = default
+    if name not in roles:
+        raise CodexError(f"unknown role {name!r}; defined in {path}: {', '.join(roles)}")
+    for k in ROLE_KEYS:
+        if not getattr(a, k):
+            setattr(a, k, roles[name][k])
+    a.role_applied = name
+
+
 def resume(c, thread_id):
     # The daemon keeps model/effort/tier across reloads, but sandbox, approvals, and `config`
     # overrides fall back to config.toml defaults unless the resume call passes them again.
@@ -304,6 +359,10 @@ def thread_info(r, tid, effort):
             "cwd": r.get("cwd")}
 
 
+def with_role(info, a):
+    return {"role": a.role_applied, **info} if getattr(a, "role_applied", None) else info
+
+
 def cmd_review(a):
     if a.base:
         target = {"type": "baseBranch", "branch": a.base}
@@ -313,6 +372,7 @@ def cmd_review(a):
         target = {"type": "custom", "instructions": a.instructions}
     else:
         target = {"type": "uncommittedChanges"}
+    apply_role(a, "review")
     c = Client()
     # review/start has no effort parameter, so effort is set on the thread's config.
     r, tid = new_thread(c, a, {"model_reasoning_effort": a.effort} if a.effort else None)
@@ -320,7 +380,7 @@ def cmd_review(a):
     turn_id = rr["turn"]["id"]
     # The daemon interrupts an inline review as soon as its client disconnects, so stay connected.
     events, done = stream(c, tid, a.wait, 400, turn_id)
-    out = {**thread_info(r, tid, a.effort), "turnId": turn_id, "target": target, "finished": done}
+    out = {**with_role(thread_info(r, tid, a.effort), a), "turnId": turn_id, "target": target, "finished": done}
     if not done:
         out["note"] = f"review did not finish within {a.wait}s and was interrupted when codexctl exited"
         return out
@@ -331,13 +391,14 @@ def cmd_review(a):
 
 def cmd_start(a):
     prompt = message_text(a.prompt)
+    apply_role(a, "default")
     c = Client()
     r, tid = new_thread(c, a)
     tp = {"threadId": tid, "input": text_input(prompt), **turn_overrides(a), **pinned_permissions(tid)}
     if a.summary:
         tp["summary"] = a.summary
     tr = c.call("turn/start", tp)
-    info = {**thread_info(r, tid, a.effort), "turnId": tr["turn"]["id"]}
+    info = {**with_role(thread_info(r, tid, a.effort), a), "turnId": tr["turn"]["id"]}
     if a.wait is None:
         return handoff(info, tid)
     return {**info, **wait_turn(c, tid, info["turnId"], a.wait)}
@@ -519,6 +580,7 @@ def cmd_steer(a):
 
 def cmd_queue(a):
     message = message_text(a.message)
+    apply_role(a)  # without --role the thread keeps its current model, effort and tier
     c = Client()
     saved = load_state().get(a.thread, {})
     sandbox = a.sandbox or saved.get("sandbox") or DEFAULT_SANDBOX
@@ -537,8 +599,8 @@ def cmd_queue(a):
         time.sleep(5)
     pinned = pinned_permissions(a.thread)
     tr = c.call("turn/start", {"threadId": a.thread, "input": text_input(message), **turn_overrides(a), **pinned})
-    return handoff({"queued": True, "turnId": tr["turn"]["id"], "sandbox": sandbox,
-                    "approvalPolicy": policy, "approvalsReviewer": reviewer}, a.thread)
+    return handoff(with_role({"queued": True, "turnId": tr["turn"]["id"], "sandbox": sandbox,
+                              "approvalPolicy": policy, "approvalsReviewer": reviewer}, a), a.thread)
 
 
 def cmd_stop(a):
@@ -580,6 +642,12 @@ def cmd_models(_a):
     return {"models": out, "note": "serviceTier id `priority` is Fast mode; `default` is standard speed"}
 
 
+def cmd_roles(_a):
+    path, default, roles = load_roles()
+    return {"path": path, "defaultRole": default, "roles": roles,
+            "note": "explicit --model/--effort/--tier override the role; tier `priority` is Fast, `default` is standard"}
+
+
 class JSONArgumentParser(argparse.ArgumentParser):
     """Report usage errors as {"error": ...} with exit 1, like every other failure."""
 
@@ -598,15 +666,15 @@ def build_parser():
         s.set_defaults(fn=fn)
         return s
 
-    def add_turn_flags(s, tier=None):
-        s.add_argument("--model", help="model id, see `models`")
-        s.add_argument("--effort", help="reasoning effort, see `models`")
-        s.add_argument("--tier", default=tier,
-                       help="service tier: `priority` (Fast) or `default`" +
-                            (f" (default: {tier})" if tier else ""))
+    def add_turn_flags(s, role_default):
+        s.add_argument("--role", help="role preset from roles.toml that fills the model, effort and tier "
+                                      f"you leave out, see `roles` (default: {role_default})")
+        s.add_argument("--model", help="model id, see `models`; overrides the role")
+        s.add_argument("--effort", help="reasoning effort, see `models`; overrides the role")
+        s.add_argument("--tier", help="service tier: `priority` (Fast) or `default`; overrides the role")
 
-    def add_thread_flags(s, sandbox, tier=None):
-        add_turn_flags(s, tier)
+    def add_thread_flags(s, sandbox, role_default):
+        add_turn_flags(s, role_default)
         add_permission_flags(s, DEFAULT_APPROVAL_POLICY, DEFAULT_APPROVALS_REVIEWER)
         s.add_argument("--cwd", default=os.getcwd(), help="working directory (default: current)")
         s.add_argument("--name", help="thread name shown in Codex history")
@@ -623,7 +691,7 @@ def build_parser():
 
     s = add("start", cmd_start, "start a new session and its first turn; returns immediately unless --wait")
     s.add_argument("prompt", help="prompt text, or - to read it from stdin")
-    add_thread_flags(s, DEFAULT_SANDBOX)
+    add_thread_flags(s, DEFAULT_SANDBOX, "default_role")
     s.add_argument("--summary", help="reasoning summary mode, e.g. auto, concise, detailed, none")
     s.add_argument("--wait", type=int, metavar="SECONDS",
                    help="block until the turn ends (up to SECONDS) and print a compact result; "
@@ -637,7 +705,7 @@ def build_parser():
     g.add_argument("--commit", metavar="SHA", help="review the changes introduced by one commit")
     g.add_argument("--instructions", help="custom review instructions")
     s.add_argument("--wait", type=int, default=3600, help="max seconds to wait for the review (default 3600)")
-    add_thread_flags(s, DEFAULT_SANDBOX, tier="default")
+    add_thread_flags(s, DEFAULT_SANDBOX, "review")
 
     s = add("status", cmd_status, "thread state and the latest persisted items")
     s.add_argument("thread")
@@ -676,7 +744,7 @@ def build_parser():
     s.add_argument("--sandbox", choices=SANDBOXES,
                    help="re-pin the thread's sandbox (default: recorded sandbox, else danger-full-access)")
     add_permission_flags(s)
-    add_turn_flags(s)
+    add_turn_flags(s, "none; the thread keeps its current settings")
 
     s = add("stop", cmd_stop, "interrupt the active turn")
     s.add_argument("thread")
@@ -690,6 +758,7 @@ def build_parser():
     s.add_argument("--limit", type=int, default=10)
 
     add("models", cmd_models, "available models, reasoning efforts, and service tiers")
+    add("roles", cmd_roles, "role presets (model, effort, tier) from roles.toml")
     return p
 
 

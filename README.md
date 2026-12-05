@@ -2,13 +2,13 @@
 
 `codexctl` is a small command-line client for the local Codex app-server daemon. It starts, monitors, steers, queues, and stops Codex sessions. It also ships an agent skill so Claude Code and Codex can hand work to Codex models.
 
-It talks to the daemon's own JSON-RPC protocol and has no dependencies beyond Python 3.9+. The protocol version comes from your installed Codex CLI, not from this repository, so new models, reasoning efforts, and speed tiers work without an update here.
+It talks to the daemon's own JSON-RPC protocol and has no dependencies beyond Python 3.11+. The protocol version comes from your installed Codex CLI, not from this repository, so new models, reasoning efforts, and speed tiers work without an update here.
 
 ## Requirements
 
 - Codex CLI with the app-server daemon (tested with `codex-cli 0.158.0` on macOS)
 - A running daemon: `codex app-server daemon start`
-- Python 3.9 or later
+- Python 3.11 or later
 
 ## Install
 
@@ -19,6 +19,19 @@ cd codexctl
 ```
 
 The installer symlinks `codexctl` into `~/.local/bin`. Set `CODEXCTL_BIN_DIR` to change that location.
+
+### Role presets
+
+`start` and `review` take their model, effort, and service tier from a role preset in `~/.config/codexctl/roles.toml` (or `$XDG_CONFIG_HOME/codexctl/roles.toml`). Start from the example:
+
+```sh
+mkdir -p ~/.config/codexctl
+cp roles.example.toml ~/.config/codexctl/roles.toml
+```
+
+Each `[roles.NAME]` table sets `model`, `effort`, and `tier`. `start` uses `default_role` unless you pass `--role`, `review` uses the `review` role, and `queue` applies a role only when you pass `--role` (otherwise the thread keeps its current settings). Explicit `--model`, `--effort`, and `--tier` flags override the role one setting at a time. When a role is needed and the file is missing or invalid, the command fails before contacting the daemon. Passing all three flags explicitly works without the file. `codexctl roles` prints the presets.
+
+The file is the one place to update when models change; agents and skills should name roles, not models.
 
 ### Agent skill
 
@@ -46,8 +59,10 @@ Each command prints one JSON object. Errors print `{"error": "..."}` and exit wi
 
 ```sh
 codexctl models                                   # models, efforts, service tiers
-codexctl start "Review the diff in this repo" --model gpt-6-sol --effort high --tier priority --name review
-codexctl start "Run the eval" --model gpt-6-luna --wait 3600   # block, then print a compact result
+codexctl roles                                    # role presets from roles.toml
+codexctl start "Implement the parser fix" --name parser       # default role
+codexctl start "Run the eval" --role runner --wait 3600       # block, then print a compact result
+codexctl start "Critique this idea" --role debate --effort high   # explicit flags override the role
 codexctl wait <threadId>                          # block until the active turn ends; compact result
 codexctl watch <threadId> --seconds 120           # live events until the turn ends or time runs out
 codexctl status <threadId>                        # thread state and latest persisted items
@@ -57,10 +72,10 @@ codexctl queue <threadId> "Now write the fix"     # waits for the running turn (
 codexctl stop <threadId> --kill-processes
 codexctl list
 codexctl archive <threadId>
-codexctl review --base main --model gpt-6-sol --effort high   # built-in review; waits and prints it
+codexctl review --base main                       # built-in review (review role); waits and prints it
 ```
 
-`review` runs Codex's built-in code reviewer in a new session. The target is uncommitted changes by default, or pass one of `--base BRANCH`, `--commit SHA`, or `--instructions TEXT`. It accepts the same model, effort, tier, cwd, name, sandbox, and `-c` options as `start`. Its permissions default to full access (`danger-full-access`, approvals `never`), and it explicitly requests tier `default` (standard speed), overriding the configured service tier. Pass `--sandbox` or `--tier` to override these defaults, such as `--sandbox read-only` for inspection or `--tier priority` for Fast mode. Unlike `start`, it waits for the review and prints the review text, up to `--wait` seconds (default 3600). The daemon interrupts a review as soon as its client disconnects, so run long reviews in the background instead of killing `codexctl`.
+`review` runs Codex's built-in code reviewer in a new session. The target is uncommitted changes by default, or pass one of `--base BRANCH`, `--commit SHA`, or `--instructions TEXT`. It accepts the same role, model, effort, tier, cwd, name, sandbox, and `-c` options as `start`, and uses the `review` role by default. Its permissions default to full access (`danger-full-access`, approvals `never`). Pass `--sandbox read-only` for inspection. Unlike `start`, it waits for the review and prints the review text, up to `--wait` seconds (default 3600). The daemon interrupts a review as soon as its client disconnects, so run long reviews in the background instead of killing `codexctl`.
 
 `wait` blocks until the thread's active turn ends, then prints a compact result: turn status, the final agent message, the command count, the number of failed commands with the last five of them (output clipped), and the changed files. If no turn is active, it returns that result for the last turn at once. `start --wait SECONDS` does the same right after starting. `start` without `--wait`, `queue`, and `steer` return once the work is handed off. Nothing notifies the caller when that turn ends, so their output includes `next`, the `codexctl wait` command for it. Unlike `review`, a turn keeps running if `codexctl` exits or times out, so it's safe to run `wait` again.
 
@@ -72,9 +87,10 @@ Waiting doesn't need a model. Run `codexctl start ... --wait 7200` (or `codexctl
 
 | Option | Meaning |
 | --- | --- |
-| `--model` | Model id from `codexctl models` |
-| `--effort` | Reasoning effort supported by the model |
-| `--tier` | `priority` for Fast mode, `default` for standard speed |
+| `--role` | Role preset from `roles.toml` (default: `default_role`) |
+| `--model` | Model id from `codexctl models`; overrides the role |
+| `--effort` | Reasoning effort supported by the model; overrides the role |
+| `--tier` | `priority` for Fast mode, `default` for standard speed; overrides the role |
 | `--sandbox` | `read-only`, `workspace-write`, or `danger-full-access` (default) |
 | `--ask-for-approval` | `never` (default) or `on-request` |
 | `--approvals-reviewer` | `auto_review` (default) or `user`; only consulted with `on-request` |

@@ -1,0 +1,37 @@
+# codexctl role presets. Copy to ~/.config/codexctl/roles.toml (or $XDG_CONFIG_HOME/codexctl/roles.toml).
+# This file is the one place model names live: when models change, edit it here.
+# A role fills the --model, --effort and --tier a command leaves out; explicit flags win.
+# tier: "default" is standard speed, "priority" is Fast mode. See `codexctl models` for valid values.
+
+# Used by `start` when no --role is given. `review` uses the review role; `queue` uses a role only with --role.
+default_role = "implementer"
+
+[roles.implementer]
+description = "Implementation work"
+model = "gpt-6.2-sol"
+effort = "high"
+tier = "default"
+
+[roles.review]
+description = "Code review"
+model = "gpt-6.2-sol"
+effort = "high"
+tier = "default"
+
+[roles.research]
+description = "Literature or code search, reading, extraction"
+model = "gpt-6.2-sol"
+effort = "high"
+tier = "default"
+
+[roles.debate]
+description = "Serious idea discussion and critique (expensive)"
+model = "gpt-6.2-astra"
+effort = "medium"
+tier = "default"
+
+[roles.runner]
+description = "Quick probes, mechanical runs, scripts (fast and cheap)"
+model = "gpt-6.1-terra"
+effort = "high"
+tier = "priority"

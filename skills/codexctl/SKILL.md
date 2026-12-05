@@ -5,11 +5,13 @@ description: Start, inspect, steer, and stop Codex sessions through the local co
 
 # codexctl
 
-Operate local Codex app-server sessions with `codexctl`. Commands return one JSON object; failures return `error` and exit 1. Consult subcommand `--help` for options and `codexctl models` for model IDs and supported efforts.
+Operate local Codex app-server sessions with `codexctl`. Commands return one JSON object; failures return `error` and exit 1. Consult subcommand `--help` for options, `codexctl roles` for role presets, and `codexctl models` for model IDs and supported efforts.
 
 ## Prepare and start
 
-- Pass only the model, effort, tier, sandbox, approval, and configuration flags the user requested. Omit every other flag so the CLI defaults apply, even when a different setting seems better for the task. `start` and `review` default to `danger-full-access` with approvals `never`; never widen an explicitly requested sandbox to work around a failure.
+- Choose the model, effort, and tier through a role: pass `--role NAME` from `codexctl roles` that matches the task. `start` without `--role` uses the default role, and `review` uses the `review` role. When the user names a model, effort, or tier, pass it as `--model`, `--effort`, or `--tier`; explicit flags override the role. Never write model names into prompts, skills, or memories; name the role instead.
+- `queue` without `--role` keeps the thread's current model, effort, and tier. Pass `--role` only when the next turn's job needs a different role.
+- Pass only the sandbox, approval, and configuration flags the user requested. Omit them otherwise so the CLI defaults apply, even when a different setting seems better for the task. `start` and `review` default to `danger-full-access` with approvals `never`; never widen an explicitly requested sandbox to work around a failure.
 - Set `--cwd` to the intended repository. Put the user's constraints verbatim at the top of the prompt. Delegation grants no additional authorization for edits, commits, pushes, or remote actions.
 - Only modify threads the user identified or that you started for this task. Resolve ambiguous targets with `list`.
 
@@ -53,7 +55,7 @@ Report the thread ID, outcome, validation, and remaining work.
 codexctl review --cwd /path/to/repo --base main --wait 3600
 ```
 
-The default target is uncommitted changes. Choose at most one of `--base BRANCH`, `--commit SHA`, or `--instructions TEXT`. Review uses tier `default` (standard speed) unless explicitly overridden; `--tier priority` selects Fast mode.
+The default target is uncommitted changes. Choose at most one of `--base BRANCH`, `--commit SHA`, or `--instructions TEXT`. Review uses the `review` role unless the user names another role, model, effort, or tier.
 
 Review mode has its own built-in instructions; don't restate or override them. Prefer a built-in target and pass no text. Use `--instructions` only when no built-in target fits. In that case, write the minimal text that names the target, such as `Review the uncommitted changes, excluding path/to/unrelated.swift`, and add the user's specific requests verbatim if they made any. Don't add intent summaries, focus areas, methods, or output formats.
 

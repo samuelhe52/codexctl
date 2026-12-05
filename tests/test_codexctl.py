@@ -14,6 +14,39 @@ from contextlib import redirect_stdout
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import codexctl  # noqa: E402
 
+TEST_ROLES = """
+default_role = "implementer"
+
+[roles.implementer]
+model = "impl-model"
+effort = "high"
+tier = "default"
+
+[roles.review]
+model = "review-model"
+effort = "xhigh"
+tier = "default"
+
+[roles.runner]
+model = "runner-model"
+effort = "low"
+tier = "priority"
+"""
+
+
+def write_roles(text):
+    """Point codexctl at a fresh config dir holding `text` as roles.toml (None: no file)."""
+    d = tempfile.mkdtemp()
+    os.environ["XDG_CONFIG_HOME"] = d
+    if text is not None:
+        os.makedirs(os.path.join(d, "codexctl"))
+        with open(os.path.join(d, "codexctl", "roles.toml"), "w") as f:
+            f.write(text)
+
+
+# Never read the developer's real roles.toml.
+write_roles(TEST_ROLES)
+
 
 def server_frame(opcode, payload, fin=True):
     n = len(payload)
@@ -531,6 +564,80 @@ class HandoffTest(unittest.TestCase):
         out = self.run_cli(self.daemon([{"id": "u0", "status": "inProgress", "items": []}], steer_error=True),
                            "steer", "t1", "focus")
         self.assertIn("nothing was sent", out["error"])
+
+
+
+class RoleTest(unittest.TestCase):
+    daemon = PermissionPinningTest.daemon
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["XDG_STATE_HOME"] = self.tmp.name
+
+    def tearDown(self):
+        write_roles(TEST_ROLES)
+        self.tmp.cleanup()
+
+    def turn_flags(self, d, method="turn/start"):
+        p = [r["params"] for r in d.requests if r.get("method") == method][-1]
+        return {k: p.get(k) for k in ("model", "effort", "serviceTier")}
+
+    def test_start_without_flags_uses_default_role(self):
+        d = self.daemon({"type": "dangerFullAccess"})
+        out = FramingTest().run_cli(d, "start", "hi")
+        d.close()
+        self.assertEqual(out["role"], "implementer")
+        self.assertEqual(self.turn_flags(d), {"model": "impl-model", "effort": "high", "serviceTier": "default"})
+        start = next(r["params"] for r in d.requests if r.get("method") == "thread/start")
+        self.assertEqual((start["model"], start["serviceTier"]), ("impl-model", "default"))
+
+    def test_explicit_flags_override_only_their_own_setting(self):
+        d = self.daemon({"type": "dangerFullAccess"})
+        FramingTest().run_cli(d, "start", "hi", "--role", "runner", "--model", "other")
+        d.close()
+        self.assertEqual(self.turn_flags(d), {"model": "other", "effort": "low", "serviceTier": "priority"})
+
+    def test_queue_keeps_thread_settings_unless_role_given(self):
+        d = self.daemon({"type": "dangerFullAccess"}, loaded=True)
+        out = FramingTest().run_cli(d, "queue", "t1", "go")
+        self.assertNotIn("role", out)
+        self.assertEqual(self.turn_flags(d), {"model": None, "effort": None, "serviceTier": None})
+        out = FramingTest().run_cli(d, "queue", "t1", "go", "--role", "runner")
+        d.close()
+        self.assertEqual(out["role"], "runner")
+        self.assertEqual(self.turn_flags(d), {"model": "runner-model", "effort": "low", "serviceTier": "priority"})
+
+    def test_missing_presets_fail_before_contacting_daemon(self):
+        write_roles(None)
+        d = self.daemon({"type": "dangerFullAccess"})
+        out = FramingTest().run_cli(d, "start", "hi", "--model", "m")
+        self.assertIn("roles.toml", out["error"])
+        self.assertEqual(d.requests, [])
+        out = FramingTest().run_cli(d, "start", "hi", "--model", "m", "--effort", "high", "--tier", "default")
+        d.close()
+        self.assertNotIn("error", out)
+        self.assertEqual(self.turn_flags(d), {"model": "m", "effort": "high", "serviceTier": "default"})
+
+    def test_unknown_role_and_bad_presets_are_errors(self):
+        d = self.daemon({"type": "dangerFullAccess"})
+        out = FramingTest().run_cli(d, "start", "hi", "--role", "nope")
+        self.assertIn("unknown role 'nope'", out["error"])
+        write_roles('default_role = "x"\n[roles.a]\nmodel = "m"\neffort = "high"\ntier = "default"\n')
+        out = FramingTest().run_cli(d, "start", "hi")
+        self.assertIn("default_role 'x'", out["error"])
+        write_roles('[roles.a]\nmodel = "m"\n')
+        out = FramingTest().run_cli(d, "start", "hi", "--role", "a")
+        d.close()
+        self.assertIn("effort, tier", out["error"])
+        self.assertEqual(d.requests, [])
+
+    def test_roles_command_lists_presets(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            codexctl.main(["roles"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["defaultRole"], "implementer")
+        self.assertEqual(out["roles"]["review"]["model"], "review-model")
 
 
 if __name__ == "__main__":

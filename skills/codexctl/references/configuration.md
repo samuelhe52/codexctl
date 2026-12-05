@@ -2,7 +2,7 @@
 
 ## Connection failures
 
-The CLI requires Python 3.9+ and a running Codex app-server daemon. Report connection errors; `codex app-server daemon start` starts the daemon when needed for the requested work. `CODEXCTL_SOCK` overrides the default socket.
+The CLI requires Python 3.11+ and a running Codex app-server daemon. Report connection errors; `codex app-server daemon start` starts the daemon when needed for the requested work. `CODEXCTL_SOCK` overrides the default socket.
 
 ## Overrides and permission persistence
 
