@@ -27,7 +27,7 @@ tier = "default"
 [roles.debate]
 description = "Serious idea discussion and critique (expensive)"
 model = "gpt-6.3-astra"
-effort = "medium"
+effort = "high"
 tier = "default"
 
 [roles.runner]
